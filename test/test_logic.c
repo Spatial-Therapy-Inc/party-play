@@ -594,21 +594,45 @@ static void run(pp_play_t *p, float secs, const pp_motion_in_t *mi) {
     for (float t = 0; t < secs; t += 1.0f / 30) pp_play_tick(p, 1.0f / 30, mi);
 }
 
+/** A point on game g's line on the menu now, r from the middle: its icon is at 178, its name nearer the middle. */
+static void menu_at(const pp_play_t *p, int g, float r, float *x, float *y) {
+    const float a = p->rot_target - PP_PI / 2 + (g - p->menu_pos) * PP_TAU / 5;
+    *x = PP_C + r * cosf(a);
+    *y = PP_C + r * sinf(a);
+}
+
 static void test_play(void) {
     static pp_play_t p;
+    float mx, my;
     pp_play_init(&p, 77);
     CHECK(p.scene == PP_SC_MENU && p.yay.mode == PP_YAY_HOST);
     CHECK(take_count(&p, PP_OUT_LINE, PP_LINE_HELLO) == 1);
     run(&p, 2.5f, NULL);
     CHECK(p.yay.mode == PP_YAY_HIDDEN);
-    // turn the icon ring one step and start the selected game: the wheel needs seats first
+    // turning the ring along the edge only moves the games round (one step is 72 degrees), with a tick; let go, it
+    // stops at the nearest place: a flick does not spin it on (1.0.9), and nothing starts
     pp_play_rim_start(&p, 233, 33);
-    pp_play_rim_move(&p, -1.3f);  // one step is 72 degrees
-    pp_play_rim_end(&p, 0);
+    pp_play_rim_move(&p, -1.3f);
+    pp_play_rim_end(&p, 9);
     run(&p, 1, NULL);
-    CHECK(lroundf(p.menu_pos) == 1);
+    CHECK(fabsf(p.menu_pos - 1) < 0.01f && p.scene == PP_SC_MENU && p.menu_pick < 0);
     CHECK(take_count(&p, PP_OUT_SOUND, PP_SND_TICK) >= 1);
+    // the middle only says to tap a game: a tap there starts nothing
     pp_play_tap(&p, 233, 233, p.now);
+    menu_at(&p, 2, 70, &mx, &my);
+    pp_play_tap(&p, mx, my, p.now);
+    run(&p, 0.5f, NULL);
+    CHECK(p.scene == PP_SC_MENU && p.menu_pick < 0);
+    // a tap on a game's icon starts that one, wherever it is on the ring, after a short pop (a second tap meanwhile
+    // changes nothing): the wheel, which needs seats first
+    menu_at(&p, 1, 178, &mx, &my);
+    pp_play_tap(&p, mx, my, p.now);
+    CHECK(p.menu_pick == 1 && take_count(&p, PP_OUT_SOUND, PP_SND_OPEN) == 1);
+    menu_at(&p, 3, 178, &mx, &my);
+    pp_play_tap(&p, mx, my, p.now);
+    run(&p, 0.1f, NULL);
+    CHECK(p.scene == PP_SC_MENU && p.menu_pick == 1);
+    run(&p, 0.2f, NULL);
     CHECK(p.scene == PP_SC_SEATS);
     // three people tap their edges; one taps again to leave; start
     pp_play_tap(&p, 233, 430, p.now);
@@ -651,6 +675,14 @@ static void test_play(void) {
     CHECK(p.volume == vol + 1);
     pp_play_key_short(&p);
     CHECK(p.scene == PP_SC_MENU);
+
+    // a tap on a game's name, nearer the middle, or off its line within its slice works the same: the bomb
+    menu_at(&p, 3, 110, &mx, &my);
+    mx += 25;
+    pp_play_tap(&p, mx, my, p.now);
+    run(&p, 0.3f, NULL);
+    CHECK(p.scene == PP_SC_BOMB);
+    pp_play_go(&p, PP_SC_MENU);
 
     // dice by tap: they land, line up and a sum is said
     pp_play_go(&p, PP_SC_DICE);

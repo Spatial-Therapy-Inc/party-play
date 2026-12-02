@@ -180,8 +180,8 @@ static void enter(pp_play_t *p, pp_scene_t s) {
     switch (s) {
     case PP_SC_MENU:
         p->menu_vel = 0;
-        p->menu_snapping = false;
         p->menu_held = false;
+        p->menu_pick = -1;
         if (p->first_menu) {
             p->first_menu = false;
             yay_here(p, PP_YAY_HOST, PP_POSE_GREET, 1.9f, 0, 0);
@@ -251,6 +251,7 @@ void pp_play_init(pp_play_t *p, uint32_t seed) {
     p->turn_t = -1;
     p->idle_off = 30;  // the shared default (BOARD_PREF_SCREEN_OFF_DEFAULT, 30 s since P22); main.c reads the device's
     p->menu_last = 0;
+    p->menu_pick = -1;
     p->back = PP_SC_MENU;
     pp_dice_init(&p->dice, p->dice_n, pp_rand(&p->rng));
     pp_bomb_init(&p->bomb, pp_rand(&p->rng));
@@ -275,49 +276,41 @@ void pp_play_launch(pp_play_t *p, const pp_launch_params_t *lp) {
 }
 
 // ───────────────────────── menu
-static int menu_sel(const pp_play_t *p) {
-    int s = (int)lroundf(p->menu_pos) % MENU_GAMES;
-    return s < 0 ? s + MENU_GAMES : s;
+/** The game whose slice of the ring (r 90 out to the edge, 72 degrees round its icon) is under (x, y): its icon, its
+ *  name and the space between, as pp_ui draws them (turned with the ring, facing rot_target). -1 in the middle, which
+ *  only says to tap a game. */
+static int menu_hit(const pp_play_t *p, float x, float y) {
+    if (pp_point_radius(x, y) < 90) return -1;
+    const float rel = pp_ang_n(pp_point_angle(x, y) - (p->rot_target - PP_PI / 2));
+    const int g = (int)lroundf(rel / MENU_STEP + p->menu_pos) % MENU_GAMES;
+    return g < 0 ? g + MENU_GAMES : g;
 }
 
+/** A tap on a game (its icon or its name) starts it, after a short pop (PP_MENU_PICK_S) so everyone sees which one.
+ *  The middle only says to tap a game: a tap there does nothing. */
 static void menu_tap(pp_play_t *p, float x, float y) {
-    const float r = pp_point_radius(x, y);
-    if (r < 128) {
-        snd(p, PP_SND_OPEN, 1);
-        start_game(p, MENU_SCENES[menu_sel(p)]);
-        return;
-    }
-    if (r < 140) return;
-    face(p, pp_point_angle(x, y), true);
-    for (int i = 0; i < MENU_GAMES; i++) {
-        const float a = p->rot_target - PP_PI / 2 + (i - p->menu_pos) * MENU_STEP;
-        const float ix = PP_C + 178 * cosf(a), iy = PP_C + 178 * sinf(a);
-        if (hypotf(x - ix, y - iy) < 44) {
-            float d = fmodf(i - p->menu_pos, MENU_GAMES);
-            if (d > 2.5f) d -= MENU_GAMES;
-            if (d < -2.5f) d += MENU_GAMES;
-            p->menu_snap = p->menu_pos + d;
-            p->menu_snapping = true;
-            p->menu_vel = 0;
-            snd(p, PP_SND_CONFIRM, 1);
-            return;
-        }
-    }
+    if (p->menu_pick >= 0) return;
+    const int i = menu_hit(p, x, y);
+    if (i < 0) return;
+    p->menu_pick = i;
+    p->pick_at = p->now;
+    p->menu_last = i;
+    snd(p, PP_SND_OPEN, 1);
 }
 
 static void menu_update(pp_play_t *p, float dt) {
-    if (!p->menu_held) {
-        if (p->menu_snapping) {
-            p->menu_pos += (p->menu_snap - p->menu_pos) * (1 - expf(-dt * 12));
-            if (fabsf(p->menu_snap - p->menu_pos) < 0.002f) p->menu_pos = p->menu_snap, p->menu_snapping = false;
-        } else if (fabsf(p->menu_vel) > 0.6f) {
-            p->menu_pos += p->menu_vel * dt;
-            p->menu_vel *= expf(-dt * 2.6f);
-        } else {
-            p->menu_vel = 0;
-            const float t = roundf(p->menu_pos);
-            p->menu_pos += (t - p->menu_pos) * (1 - expf(-dt * 14));
-        }
+    if (p->menu_pick >= 0) {
+        if (p->now - p->pick_at < PP_MENU_PICK_S) return;
+        const int i = p->menu_pick;
+        p->menu_pick = -1;
+        start_game(p, MENU_SCENES[i]);
+        return;
+    }
+    if (!p->menu_held) {  // let go: to the nearest place, no fling
+        p->menu_vel = 0;
+        const float t = roundf(p->menu_pos);
+        p->menu_pos += (t - p->menu_pos) * (1 - expf(-dt * 14));
+        if (fabsf(t - p->menu_pos) < 0.004f) p->menu_pos = t;  // there: a still menu draws nothing more
     }
     const int s = (int)lroundf(p->menu_pos);
     if (s != p->menu_last) {
@@ -901,9 +894,9 @@ void pp_play_rim_start(pp_play_t *p, float x, float y) {
     p->idle = p->quiet = 0;
     switch (p->scene) {
     case PP_SC_MENU:
+        if (p->menu_pick >= 0) break;
         p->menu_held = true;
         p->menu_vel = 0;
-        p->menu_snapping = false;
         face(p, pp_point_angle(x, y), true);
         break;
     case PP_SC_DICE: p->rim_acc = 0; break;
@@ -918,7 +911,9 @@ void pp_play_rim_start(pp_play_t *p, float x, float y) {
 
 void pp_play_rim_move(pp_play_t *p, float da) {
     switch (p->scene) {
-    case PP_SC_MENU: p->menu_pos -= da / MENU_STEP; break;
+    case PP_SC_MENU:
+        if (p->menu_held) p->menu_pos -= da / MENU_STEP;
+        break;
     case PP_SC_DICE: dice_rim(p, da); break;
     case PP_SC_WHEEL:
         if (p->wheel_st == PP_WHEEL_DRAGGING && (pp_wheel_drag(&p->wheel, &p->seats, da) & PP_WHEEL_TICK)) snd(p, PP_SND_WHEEL_TICK, 1);
@@ -940,8 +935,8 @@ void pp_play_rim_move(pp_play_t *p, float da) {
 void pp_play_rim_end(pp_play_t *p, float w) {
     switch (p->scene) {
     case PP_SC_MENU:
+        (void)w;  // no fling: a spun ring read as the game choosing itself (1.0.9)
         p->menu_held = false;
-        p->menu_vel = pp_clampf(-w / MENU_STEP, -8, 8);
         break;
     case PP_SC_WHEEL:
         if (p->wheel_st == PP_WHEEL_DRAGGING) {

@@ -114,6 +114,7 @@ typedef struct {
 } pp_out_t;
 
 #define PP_PARTS_MAX 40
+#define PP_MENU_PICK_S 0.22f  // a tapped game pops this long on the menu before it starts
 typedef enum { PP_PART_CONFETTI, PP_PART_SPARK, PP_PART_DEBRIS, PP_PART_SMOKE } pp_part_kind_t;
 typedef struct {
     float x, y, vx, vy, r, vr, life, s;
@@ -165,10 +166,13 @@ typedef struct {
     pp_session_t session;
     bool result_dirty;
 
-    // menu
-    float menu_pos, menu_vel, menu_snap;
-    bool menu_snapping, menu_held, first_menu;
+    // menu: five games on a ring, each with its name; a tap on one starts it (1.0.9). The ring turns with a finger
+    // along the edge (no fling) and only moves the games round: it never decides what is played.
+    float menu_pos, menu_vel;
+    bool menu_held, first_menu;
     int menu_last;
+    int menu_pick;   // the game tapped, popping before it starts; -1 none
+    float pick_at;   // play time of that tap
 
     // seating page
     pp_seats_t seating;

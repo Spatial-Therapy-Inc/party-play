@@ -16,7 +16,7 @@
 ./kit check              # 提交前的检查
 ```
 
-- `devkit/` 是开发包（git 子模块），钉在 1.9，别改它。
+- `devkit/` 是开发包（git 子模块），钉在 1.14，别改它。
 - 主机测试（不要设备、不要 ESP-IDF）：`./kit test`，就是 `test/run.sh`；`bash test/run.sh wav` 另把每种音效写到 `test/out/` 试听（不提交）。主机测试连带编译 yaykit_motion 的核心（`devkit/firmware/components/yaykit_motion/yk_motion_core.c`）。
 - 只编应用位置镜像（`yaykit-v1`，分区表是开发包的），带应用回滚。镜像约 1.7 MB。
 - 量绘制时间的 profile 构建：`idf.py -B build-profile -D SDKCONFIG=build-profile/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;devkit/config/firmware.defaults;devkit/config/app.defaults;sdkconfig.profile" build`，打开 LVGL 自带的 profiler。设备上 `perf trace full 2` 或 `perf trace live 1500`，把 `PERF_TRACE_BEGIN` 到 `PERF_TRACE_END` 之间的输出存下来，用 `tools/trace_summary.py` 按函数汇总。发布版不带。
@@ -66,6 +66,27 @@
 - 开发版（`CONFIG_YAY_DEV`）：`yay tap|double|hold|launch party-play '{"game":"wheel","players":5}'`
 
 日志前缀：`YAYKIT_PARTY_PLAY_READY`、`PARTY_SCENE`、`PARTY_SAY`、`PARTY_RESULT`、`PARTY_RECORD`、`PARTY_LAUNCH`、`PARTY_GO_SHOWN`、`PARTY_REACT_JUDGED`、`PARTY_FALSE_START`、`PERF`、`PERF_LIGHT`、`PERF_SLOW`。
+
+## 1.0.9
+
+版本说明草稿（给用户看的，交审前问开发者）：
+
+- 中文：选游戏更清楚了：五个游戏都写上了名字，点哪个就直接开始玩哪个。沿着边缘拨，只是把游戏转到你面前，不会再自己转着替你选。
+- English: Picking a game is clearer: all five games show their names, and tapping one starts it right away. Turning the ring along the edge only brings a game round to you; it no longer spins and picks for you.
+
+改了什么：
+
+- 菜单：
+  - 以前是先把游戏转到正上方、再点中间开始；选中的那个只比别的大一圈，转向谁一变，"正上方"也跟着变；甩一下还会带惯性转，像转盘在替人选。
+  - 现在环上五个游戏一样大、都带名字（名字在图标靠里一侧，按名字宽度往里收，不压图标，转向谁就正对谁）。点图标、点名字、点两者之间都算（按 72° 的扇区判），图标先放大一下、描边、出声，0.22 秒后进游戏；转盘、抢拍没有座位时照旧先入座。
+  - 中间只写「点一个游戏」，点了不做什么。沿边缘拨照旧能转、每过一个"嗒"一声，松手停在最近的位置，不带惯性。
+  - 转的时候名字先藏起来，停下再出来：转的时候每帧都重画五个名字，一帧要 48 ms，藏起来以后 29 ms（1.0.8 同样的测法 23 ms）。
+- 名字预画成图片，跟着转向和语言重画；图标只预画最大那一号；中间只留一份缓冲（省下约 1 MB PSRAM）。
+- 开发包 1.11 换成 1.14（主固件 0.3.1 起，`apiLevel` 7、`minYay` 0.3.1）：
+  - 交审只交程序，不交源码；
+  - 主固件 0.3.1 以前的设备拿不到 1.0.9，留在 1.0.8；
+  - `.github/workflows/check.yml` 换成 1.14 模板（先腾磁盘）。
+- 控制台：`party tap` 现在按扇区判，点名字、点图标都行。
 
 ## 1.0.7
 

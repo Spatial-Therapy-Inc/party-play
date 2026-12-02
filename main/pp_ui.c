@@ -54,7 +54,12 @@ static int s_part = PART_ALL;
 // The menu's five icons, drawn once (for the way the middle faces) into small images and scaled as they turn round
 #define ICON_PX 64  // holds an icon of size 23 (the nearest one's), the bomb's fuse spark too
 #define ICON_SIZES 4  // 19..23: the nearest size pasted as it is (scaling would cost a transform per icon per frame)
-static lv_draw_buf_t *s_icon[5][ICON_SIZES];
+static lv_draw_buf_t *s_icon[5][ICON_SIZES];  // only the largest is made since 1.0.9 (every game the same size)
+// The menu's five names for the way the middle faces and the language, drawn once each into an image and pasted as
+// the ring turns (rotated text a glyph at a time each frame took turning from 27 to 57 ms a frame, 1.0.9).
+#define LABEL_PX 120  // holds the longest name (Ten Seconds at 18) turned any of the four ways
+static lv_draw_buf_t *s_label[5];
+static uint32_t s_label_key;  // center_key() they were drawn for (0: none)
 // particles as coverage masks (A8) drawn in their colour without a transform: a wide line or a disc costs LVGL its
 // masks for every piece in every band
 #define SPR_PX 24
@@ -466,11 +471,6 @@ static void game_icon(lv_layer_t *L, int game, float cx, float cy, float s, floa
 static const char *const GAME_ZH[5] = {"摇骰子", "幸运转盘", "抢拍", "传炸弹", "十秒挑战"};
 static const char *const GAME_EN[5] = {"Dice", "Spinner", "Snap", "Hot Bomb", "Ten Seconds"};
 
-static int menu_sel(void) {
-    int s = (int)lroundf(P->menu_pos) % 5;
-    return s < 0 ? s + 5 : s;
-}
-
 static void icon_pos(int i, float *x, float *y) {
     const float a = P->rot - PP_PI / 2 + (i - P->menu_pos) * PP_TAU / 5;
     *x = PP_C + 178 * cosf(a);
@@ -480,29 +480,76 @@ static void icon_pos(int i, float *x, float *y) {
 static uint32_t fnv(uint32_t h, int v);
 static uint32_t center_key(void) { return fnv(fnv(2166136261u, (int)lroundf(P->rot * 1000)), P->en) | 1; }
 
+/** The menu's middle (1.0.9): only what to do, the same for every game, so one buffer (s_center[0]). */
 static void menu_center(lv_layer_t *L, int sel) {
-    float x, y;
-    to_screen(P->rot, 0, -32, &x, &y);
-    game_icon(L, sel, x, y, 44, P->rot, LV_OPA_COVER);
-    ftext(L, T(GAME_ZH[sel], GAME_EN[sel]), 0, 46, 34, INK, LV_OPA_COVER);
-    ftext(L, T("轻触开始", "Tap to play"), 0, 88, 18, INK2, LV_OPA_COVER);
+    (void)sel;
+    ftext(L, T("点一个游戏", "Tap a game"), 0, 0, 24, INK2, LV_OPA_COVER);
+}
+
+/** A line's width at a size, as text() lays it out. */
+static float text_width(const char *s, int size) {
+    const lv_font_t *font = cjk_font_get(size);
+    if (!font || !s) return 0;
+    uint32_t cps[40];
+    int n = 0;
+    for (const char *p = s; *p && n < 40;) p += utf8(p, &cps[n++]);
+    float total = 0;
+    for (int i = 0; i < n; i++) total += lv_font_get_glyph_width(font, cps[i], i + 1 < n ? cps[i + 1] : 0);
+    return total;
+}
+
+/** Where game i's name goes, as the middle faces (ftext's frame): on its icon's line, nearer the middle, its near
+ *  edge 6 px short of the icon however wide the name is and whichever way it lies (a side name reaches out sideways).
+ *  Taps go by slices (pp_play.c menu_hit), so the name, its icon and the space between are all the game's. */
+static void label_off(int i, float *dx, float *dy) {
+    const float a = -PP_PI / 2 + (i - P->menu_pos) * PP_TAU / 5, ca = cosf(a), sa = sinf(a);
+    const float reach = fabsf(ca) * text_width(T(GAME_ZH[i], GAME_EN[i]), 18) / 2 + fabsf(sa) * 11;
+    const float r = 178 - 34 - 6 - reach;
+    *dx = r * ca;
+    *dy = r * sa;
+}
+
+/** The names show while the ring is still, which is when they are read: turning, only the icons move (every name's
+ *  box redrawn each frame took turning from 23 to 48 ms a frame, 1.0.9). The tapped game's name always shows. */
+static bool labels_shown(void) { return !P->menu_held && fabsf(P->menu_pos - roundf(P->menu_pos)) < 0.01f; }
+
+/** How far the tapped game has popped (0..1, eased out), 0 when none is. */
+static float menu_pop(void) {
+    if (P->menu_pick < 0) return 0;
+    const float t = pp_clampf((P->now - P->pick_at) / PP_MENU_PICK_S, 0, 1);
+    return 1 - (1 - t) * (1 - t);
 }
 
 static void draw_menu(lv_layer_t *L) {
     if (BG) arc(L, PP_C, PP_C, 216, 76, 0, PP_TAU, PANEL, 90, false);
     if (!FG) return;
+    const int c0 = PP_C - CENTER_PX / 2;
+    if (on(L, c0, c0, c0 + CENTER_PX, c0 + CENTER_PX)) {
+        if (s_center[0] && s_center_key[0] == center_key()) {
+            lv_draw_image_dsc_t d;
+            lv_draw_image_dsc_init(&d);
+            veil_image(&d);
+            d.src = s_center[0];
+            const lv_area_t a = {c0, c0, c0 + CENTER_PX - 1, c0 + CENTER_PX - 1};
+            lv_draw_image(L, &d, &a);
+        } else {
+            menu_center(L, 0);
+        }
+    }
+    // every game the same: nothing on the ring looks chosen until a finger chooses it (1.0.9)
+    const float pop = menu_pop();
     for (int i = 0; i < 5; i++) {
         float x, y;
         icon_pos(i, &x, &y);
-        const float d = fabsf(pp_ang_n((i - P->menu_pos) * PP_TAU / 5));
-        const float near = 1 - pp_clampf(d / (PP_TAU / 5), 0, 1);
-        disc(L, x, y, 30 + near * 6, PAPER, LV_OPA_COVER);
-        if (near > 0.5f) arc(L, x, y, 38, 3, 0, PP_TAU, SAGE, (lv_opa_t)((near - 0.5f) * 2 * 255), false);
-        const int k = (int)lroundf(near * (ICON_SIZES - 1));
-        const lv_opa_t opa = (lv_opa_t)(140 + near * 115);
-        if (!on(L, x - ICON_PX / 2, y - ICON_PX / 2, x + ICON_PX / 2, y + ICON_PX / 2)) {
+        const bool picked = i == P->menu_pick;
+        const float grow = picked ? 1 + 0.3f * pop : 1;
+        const lv_opa_t opa = P->menu_pick >= 0 && !picked ? (lv_opa_t)(255 - 120 * pop) : LV_OPA_COVER;
+        disc(L, x, y, 34 * grow, PAPER, LV_OPA_COVER);
+        if (picked) arc(L, x, y, 34 * grow + 5, 4, 0, PP_TAU, SAGE, (lv_opa_t)(pop * 255), false);
+        const int k = ICON_SIZES - 1;
+        if (!on(L, x - 50, y - 50, x + 50, y + 50)) {
             // outside this band: nothing of it to draw
-        } else if (s_icon[i][k] && fabsf(s_icon_rot - P->rot) < 1e-4f) {
+        } else if (!picked && s_icon[i][k] && fabsf(s_icon_rot - P->rot) < 1e-4f) {
             lv_draw_image_dsc_t d;
             lv_draw_image_dsc_init(&d);
             veil_image(&d);
@@ -511,20 +558,25 @@ static void draw_menu(lv_layer_t *L) {
             const lv_area_t a = {ri(x) - ICON_PX / 2, ri(y) - ICON_PX / 2, ri(x) - ICON_PX / 2 + ICON_PX - 1, ri(y) - ICON_PX / 2 + ICON_PX - 1};
             lv_draw_image(L, &d, &a);
         } else {
-            game_icon(L, i, x, y, 19 + near * 4, P->rot, opa);
+            game_icon(L, i, x, y, 23 * grow, P->rot, opa);
         }
-    }
-    const int sel = menu_sel(), c0 = PP_C - CENTER_PX / 2;
-    if (!on(L, c0, c0, c0 + CENTER_PX, c0 + CENTER_PX)) return;
-    if (s_center[sel] && s_center_key[sel] == center_key()) {
-        lv_draw_image_dsc_t d;
-        lv_draw_image_dsc_init(&d);
-        veil_image(&d);
-        d.src = s_center[sel];
-        const lv_area_t a = {c0, c0, c0 + CENTER_PX - 1, c0 + CENTER_PX - 1};
-        lv_draw_image(L, &d, &a);
-    } else {
-        menu_center(L, sel);
+        if (!picked && !labels_shown()) continue;
+        float dx, dy, lx, ly;
+        label_off(i, &dx, &dy);
+        to_screen(P->rot, dx, dy, &lx, &ly);
+        if (!on(L, lx - LABEL_PX / 2, ly - LABEL_PX / 2, lx + LABEL_PX / 2, ly + LABEL_PX / 2)) {
+            // outside this band
+        } else if (!picked && s_label[i] && s_label_key == center_key()) {
+            lv_draw_image_dsc_t d;
+            lv_draw_image_dsc_init(&d);
+            veil_image(&d);
+            d.src = s_label[i];
+            d.opa = opa;
+            const lv_area_t a = {ri(lx) - LABEL_PX / 2, ri(ly) - LABEL_PX / 2, ri(lx) - LABEL_PX / 2 + LABEL_PX - 1, ri(ly) - LABEL_PX / 2 + LABEL_PX - 1};
+            lv_draw_image(L, &d, &a);
+        } else {
+            ftext(L, T(GAME_ZH[i], GAME_EN[i]), dx, dy, 18, picked ? SAGE : INK, opa);
+        }
     }
 }
 
@@ -1063,6 +1115,26 @@ static void icons_render(void) {
     LV_PROFILER_END_TAG("pp_icons_render");
 }
 
+/** The menu's names for the way the middle faces now and the language, each into its image (under the lock). */
+static void labels_render(void) {
+    LV_PROFILER_BEGIN_TAG("pp_labels_render");
+    const bool veil = s_veil;
+    s_veil = false;
+    for (int i = 0; i < 5; i++) {
+        if (!s_label[i]) continue;
+        lv_draw_buf_clear(s_label[i], NULL);
+        lv_canvas_set_draw_buf(s_bg_canvas, s_label[i]);
+        lv_layer_t layer;
+        lv_canvas_init_layer(s_bg_canvas, &layer);
+        text(&layer, T(GAME_ZH[i], GAME_EN[i]), LABEL_PX / 2.0f, LABEL_PX / 2.0f, 18, INK, LV_OPA_COVER, P->rot);
+        lv_canvas_finish_layer(s_bg_canvas, &layer);
+    }
+    lv_canvas_set_draw_buf(s_bg_canvas, s_bg);
+    s_label_key = center_key();
+    s_veil = veil;
+    LV_PROFILER_END_TAG("pp_labels_render");
+}
+
 /** Ten seconds' digits for the way the middle faces now, into their masks a few at a time (under the lock): about
  *  6 ms a frame, so entering the game or a turn does not stall; a digit without its mask yet is drawn as a letter. */
 static void glyphs_step(void) {
@@ -1134,15 +1206,7 @@ static void center_render(int i) {
 /** While nothing on the menu moves: the next middle not drawn for the way it faces now (the chosen one, then
  *  outwards), one a frame. */
 static void center_ahead(void) {
-    const uint32_t k = center_key();
-    const int sel = menu_sel();
-    for (int j = 0; j < 5; j++) {
-        const int i = (sel + (j + 1) / 2 * (j & 1 ? 1 : -1) + 5) % 5;
-        if (s_center[i] && s_center_key[i] != k) {
-            center_render(i);
-            return;
-        }
-    }
+    if (s_center[0] && s_center_key[0] != center_key()) center_render(0);
 }
 
 static void stage_draw(lv_event_t *e) {
@@ -1174,7 +1238,8 @@ typedef struct {
 static rects_t s_prev, s_cur;
 static uint32_t s_sig = 0;
 static float s_last_rot = 1e9f, s_last_menu = 1e9f;
-static int s_last_sel = -1;
+static int s_last_pick = -1;  // the tapped game on the menu last frame: its pop is redrawn until it goes
+static bool s_last_shown;  // the menu's names showed last frame
 
 static void add_rect(float x0, float y0, float x1, float y1) {
     if (s_cur.n >= (int)(sizeof(s_cur.a) / sizeof(s_cur.a[0]))) return;
@@ -1249,18 +1314,25 @@ static bool dynamic_rects(void) {
     const bool beating = P->now - P->result_at < 3.0f;  // pp_play_pulse(): then it holds still
     switch (P->scene) {
     case PP_SC_MENU:
-        // the icons turning: their boxes (where they were comes from the last frame's rects); a new selection: the
-        // middle (its icon, name and hint), never the whole screen
-        if (fabsf(P->menu_pos - s_last_menu) > 1e-4f) {
+        // the icons turning: their boxes (where they were comes from the last frame's rects); the names when they
+        // hide or come back (labels_shown) and while the ring settles; the tapped game while it pops. The middle never
+        // changes (one hint for every game), and never the whole screen
+    {
+        const bool shown = labels_shown();
+        if (fabsf(P->menu_pos - s_last_menu) > 1e-4f || P->menu_pick >= 0 || s_last_pick >= 0 || shown != s_last_shown) {
             for (int i = 0; i < 5; i++) {
-                float x, y;
+                float x, y, dx, dy;
                 icon_pos(i, &x, &y);
-                add_box(x, y, 44);
+                add_box(x, y, i == P->menu_pick || i == s_last_pick ? 56 : 44);
+                if (!shown && !s_last_shown && i != P->menu_pick && i != s_last_pick) continue;
+                label_off(i, &dx, &dy);
+                add_frame_box(dx, dy, text_width(T(GAME_ZH[i], GAME_EN[i]), 18) / 2 + 4, 14);  // the name, not its image
             }
         }
-        if (menu_sel() != s_last_sel) add_box(PP_C, PP_C, 128);
         s_last_menu = P->menu_pos;
-        s_last_sel = menu_sel();
+        s_last_pick = P->menu_pick;
+        s_last_shown = shown;
+    }
         break;
     case PP_SC_SEATS:
         for (int i = 0; i < P->seating.n; i++)
@@ -1469,6 +1541,7 @@ void pp_ui_frame(void) {
     // the cached parts this frame needs, drawn before it: their time counts in the frame's
     const int64_t t0 = esp_timer_get_time();
     if (P->scene == PP_SC_MENU && s_bg_canvas && fabsf(s_icon_rot - P->rot) > 1e-4f) icons_render();
+    if (P->scene == PP_SC_MENU && s_bg_canvas && s_label_key != center_key()) labels_render();
     if (P->scene == PP_SC_TEN && s_bg_canvas) glyphs_step();
     // the still part changed: this frame draws everything (cheaper than buffering it first), the buffer waits
     const uint32_t key = s_bg ? bg_key() : 0;
@@ -1478,8 +1551,7 @@ void pp_ui_frame(void) {
         s_sig = 0;  // and the whole screen
     }
     if (P->scene == PP_SC_MENU && s_bg_canvas) {  // the chosen game's middle, into its buffer once, then pasted
-        const int sel = menu_sel();
-        if (s_center[sel] && s_center_key[sel] != center_key()) center_render(sel);
+        if (s_center[0] && s_center_key[0] != center_key()) center_render(0);
     }
     s_bg_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
     if (s_bg_ms > s_st.bg_ms_max) s_st.bg_ms_max = s_bg_ms;
@@ -1611,8 +1683,9 @@ void pp_ui_init(pp_play_t *play, pp_ui_touch_fn on_touch) {
         lv_canvas_set_draw_buf(s_bg_canvas, s_bg);
         lv_obj_add_flag(s_bg_canvas, LV_OBJ_FLAG_HIDDEN);
         for (int i = 0; i < 5; i++) {
-            for (int k = 0; k < ICON_SIZES; k++) s_icon[i][k] = lv_draw_buf_create(ICON_PX, ICON_PX, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
-            s_center[i] = lv_draw_buf_create(CENTER_PX, CENTER_PX, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+            s_icon[i][ICON_SIZES - 1] = lv_draw_buf_create(ICON_PX, ICON_PX, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+            s_label[i] = lv_draw_buf_create(LABEL_PX, LABEL_PX, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+            if (i == 0) s_center[0] = lv_draw_buf_create(CENTER_PX, CENTER_PX, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);  // one middle for all (1.0.9)
         }
     } else {
         ESP_LOGW(TAG, "no memory for the background: every frame drawn whole");
